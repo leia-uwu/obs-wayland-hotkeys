@@ -264,6 +264,20 @@ void ShortcutsPortal::createShortcuts()
         }
     });
 
+    createShortcut("_toggle_microphone", "Toggle Microphone", [](bool pressed) {
+        if (!pressed)
+            return;
+
+        obs_source_t* micSource = obs_get_source_by_name("Mic/Aux");
+
+        if (micSource == nullptr)
+            return;
+
+        obs_source_set_muted(micSource, !obs_source_muted(micSource));
+
+        obs_source_release(micSource);
+    });
+
     bindShortcuts();
 }
 
