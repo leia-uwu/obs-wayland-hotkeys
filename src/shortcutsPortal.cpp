@@ -166,6 +166,42 @@ void ShortcutsPortal::createOBSShortcut(obs_hotkey_id id, obs_hotkey_t* hotkey)
     });
 }
 
+static void toggleSourceMute(const char* uuid)
+{    
+    obs_source_t* audioSource = obs_get_source_by_uuid(uuid);
+
+    if (audioSource == nullptr)
+        return;
+
+    obs_source_set_muted(audioSource, !obs_source_muted(audioSource));
+
+    obs_source_release(audioSource);
+}
+
+void ShortcutsPortal::createAudioToggleShortcut(obs_source_t* source) 
+{
+    const uint32_t flags = obs_source_get_output_flags(source);
+
+    // Check whether source supports audio
+    if (!(flags & OBS_SOURCE_AUDIO)) 
+        return;
+
+    const QString uuid = QString::fromUtf8(obs_source_get_uuid(source));
+    const QString name = QString::fromUtf8(obs_source_get_name(source));
+
+    // Register a toggle shortcut
+    createShortcut(
+        u"_toggle_mute_%1"_s.arg(uuid), 
+        u"Toggle Mute '%1'"_s.arg(name), 
+        [uuid](bool pressed) 
+    {
+        if (!pressed)
+            return;
+        
+        toggleSourceMute(uuid.toUtf8().constData());
+    });
+}
+
 void ShortcutsPortal::createShortcuts()
 {
     m_shortcuts.clear();
@@ -263,6 +299,19 @@ void ShortcutsPortal::createShortcuts()
             obs_frontend_set_preview_program_mode(true);
         }
     });
+
+    // For adding audio toggles we loop over all existing sources and add shortcuts for them.
+    // Note: This only applies on restart, so adding audio sources only show up after next restart.
+    // Note2: Also there is the potential for left over shortcuts on the system when removing audio sources.
+    // This does not break the app, but leaves ugliness :)
+    obs_enum_sources(
+        [](void* data, obs_source_t* source) {
+            auto* portal = static_cast<ShortcutsPortal*>(data);
+            portal->createAudioToggleShortcut(source);
+            return true;
+        },
+        this
+    );
 
     bindShortcuts();
 }
