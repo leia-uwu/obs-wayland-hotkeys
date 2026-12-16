@@ -61,6 +61,7 @@ private:
     );
 
     void createOBSShortcut(obs_hotkey_id id, obs_hotkey_t* hotkey);
+    void createAudioToggleShortcut(obs_source_t* source);
 
     Q_SLOT void onCreateSessionResponse(uint, const QVariantMap& results);
 
