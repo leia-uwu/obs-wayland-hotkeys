@@ -25,6 +25,7 @@
 #include <obs.h>
 
 #include <QMessageBox>
+#include <QUrl>
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
 #include <private/qdesktopunixservices_p.h>
@@ -39,6 +40,11 @@ using namespace Qt::Literals::StringLiterals;
 static const QString FREEDESKTOP_DEST = u"org.freedesktop.portal.Desktop"_s;
 static const QString FREEDESKTOP_PATH = u"/org/freedesktop/portal/desktop"_s;
 static const QString GLOBAL_SHORTCUTS_INTERFACE = u"org.freedesktop.portal.GlobalShortcuts"_s;
+
+static QString encodeShortcutComponent(const QString& component)
+{
+    return QString::fromLatin1(QUrl::toPercentEncoding(component, {}, QByteArrayLiteral(".")));
+}
 
 ShortcutsPortal::ShortcutsPortal(QMainWindow* window)
     : m_parentWindow(window)
@@ -128,15 +134,14 @@ static QPair<QString, QString> getHotkeyNameAndDesc(obs_hotkey_t* hotkey)
     void* registerer = obs_hotkey_get_registerer(hotkey);
     auto regType = obs_hotkey_get_registerer_type(hotkey);
 
-    // for source hotkeys we add the source name to the name and description
-    // example: "Switch to scene" for "Scene 2" is "OBSBasic.SelectScene.Scene_2"
+    // Encode source names so distinct names cannot collapse to the same shortcut ID.
     if (regType == OBS_HOTKEY_REGISTERER_SOURCE) {
         auto* weakSource = (obs_weak_source_t*)registerer;
         auto* source = obs_weak_source_get_source(weakSource);
 
         QString sourceName = obs_source_get_name(source);
 
-        name += u".%1"_s.arg(sourceName.replace(" ", "_"));
+        name += u".%1"_s.arg(encodeShortcutComponent(sourceName));
         description += u" (%1)"_s.arg(obs_source_get_name(source));
 
         obs_source_release(source);
@@ -271,7 +276,7 @@ void ShortcutsPortal::createShortcuts()
                 return true;
             }
             QString sourceName = obs_source_get_name(source);
-            QString safeSourceName = QString(sourceName).replace(" ", "_");
+            QString encodedSourceName = encodeShortcutComponent(sourceName);
 
             auto* portal = (ShortcutsPortal*)data;
             auto weakSource = std::shared_ptr<obs_weak_source_t>(
@@ -281,7 +286,7 @@ void ShortcutsPortal::createShortcuts()
                 }
             );
             if (hasAudio) {
-                QString shortcutName = u"_toggle_mute.%1"_s.arg(safeSourceName);
+                QString shortcutName = u"_toggle_mute.%1"_s.arg(encodedSourceName);
                 QString description = u"Toggle Mute (%1)"_s.arg(sourceName);
 
                 portal->createShortcut(
@@ -300,7 +305,7 @@ void ShortcutsPortal::createShortcuts()
                 );
             }
             if (hasVideo) {
-                QString shortcutName = u"_toggle_visible.%1"_s.arg(safeSourceName);
+                QString shortcutName = u"_toggle_visible.%1"_s.arg(encodedSourceName);
                 QString description = u"Toggle Visible (%1)"_s.arg(sourceName);
 
                 portal->createShortcut(
