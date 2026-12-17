@@ -25,6 +25,7 @@
 #include <obs.h>
 
 #include <QMessageBox>
+#include <QUrl>
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
 #include <private/qdesktopunixservices_p.h>
@@ -39,6 +40,11 @@ using namespace Qt::Literals::StringLiterals;
 static const QString FREEDESKTOP_DEST = u"org.freedesktop.portal.Desktop"_s;
 static const QString FREEDESKTOP_PATH = u"/org/freedesktop/portal/desktop"_s;
 static const QString GLOBAL_SHORTCUTS_INTERFACE = u"org.freedesktop.portal.GlobalShortcuts"_s;
+
+static QString encodeShortcutComponent(const QString& component)
+{
+    return QString::fromLatin1(QUrl::toPercentEncoding(component, {}, QByteArrayLiteral(".")));
+}
 
 ShortcutsPortal::ShortcutsPortal(QMainWindow* window)
     : m_parentWindow(window)
@@ -140,15 +146,14 @@ static QPair<QString, QString> getHotkeyNameAndDesc(obs_hotkey_t* hotkey)
     void* registerer = obs_hotkey_get_registerer(hotkey);
     auto regType = obs_hotkey_get_registerer_type(hotkey);
 
-    // for source hotkeys we add the source name to the name and description
-    // example: "Switch to scene" for "Scene 2" is "OBSBasic.SelectScene.Scene_2"
+    // Encode source names so distinct names cannot collapse to the same shortcut ID.
     if (regType == OBS_HOTKEY_REGISTERER_SOURCE) {
         auto* weakSource = (obs_weak_source_t*)registerer;
         auto* source = obs_weak_source_get_source(weakSource);
 
         QString sourceName = obs_source_get_name(source);
 
-        name += u".%1"_s.arg(sourceName.replace(" ", "_"));
+        name += u".%1"_s.arg(encodeShortcutComponent(sourceName));
         description += u" (%1)"_s.arg(obs_source_get_name(source));
 
         obs_source_release(source);
@@ -156,6 +161,25 @@ static QPair<QString, QString> getHotkeyNameAndDesc(obs_hotkey_t* hotkey)
 
     return {name, description};
 };
+
+static void toggleVisibility(obs_source_t* source)
+{
+    obs_source_t* currentSceneSource = obs_frontend_get_current_scene();
+    if (!currentSceneSource)
+        return;
+
+    obs_scene_t* currentScene = obs_scene_from_source(currentSceneSource);
+    obs_source_release(currentSceneSource);
+    if (!currentScene)
+        return;
+
+    const char* sourceName = obs_source_get_name(source);
+    obs_sceneitem_t* item = obs_scene_find_source_recursive(currentScene, sourceName);
+    if (!item)
+        return;
+
+    obs_sceneitem_set_visible(item, !obs_sceneitem_visible(item));
+}
 
 void ShortcutsPortal::createOBSShortcut(obs_hotkey_id id, obs_hotkey_t* hotkey)
 {
@@ -263,6 +287,71 @@ void ShortcutsPortal::createShortcuts()
             obs_frontend_set_preview_program_mode(true);
         }
     });
+
+    // Create audio mute and video visibility toggles for all matching sources
+    obs_enum_sources(
+        [](void* data, obs_source_t* source) {
+            uint32_t flags = obs_source_get_output_flags(source);
+            bool hasAudio = (flags & OBS_SOURCE_AUDIO) != 0;
+            bool hasVideo = (flags & OBS_SOURCE_VIDEO) != 0;
+
+            if (!hasAudio && !hasVideo) {
+                return true;
+            }
+            QString sourceName = obs_source_get_name(source);
+            QString encodedSourceName = encodeShortcutComponent(sourceName);
+
+            auto* portal = (ShortcutsPortal*)data;
+            auto weakSource = std::shared_ptr<obs_weak_source_t>(
+                obs_source_get_weak_source(source),
+                [](obs_weak_source_t* ws) {
+                    obs_weak_source_release(ws);
+                }
+            );
+            if (hasAudio) {
+                QString shortcutName = u"_toggle_mute.%1"_s.arg(encodedSourceName);
+                QString description = u"Toggle Mute (%1)"_s.arg(sourceName);
+
+                portal->createShortcut(
+                    shortcutName,
+                    description,
+                    [weakSource](bool pressed) {
+                        if (!pressed)
+                            return;
+
+                        obs_source_t* src = obs_weak_source_get_source(weakSource.get());
+                        if (src) {
+                            obs_source_set_muted(src, !obs_source_muted(src));
+                            obs_source_release(src);
+                        }
+                    }
+                );
+            }
+            if (hasVideo) {
+                QString shortcutName = u"_toggle_visible.%1"_s.arg(encodedSourceName);
+                QString description = u"Toggle Visible (%1)"_s.arg(sourceName);
+
+                portal->createShortcut(
+                    shortcutName,
+                    description,
+                    [weakSource](bool pressed) {
+                        if (!pressed)
+                            return;
+
+                        obs_source_t* src = obs_weak_source_get_source(weakSource.get());
+                        if (!src)
+                            return;
+
+                        toggleVisibility(src);
+
+                        obs_source_release(src);
+                    }
+                );
+            }
+            return true;
+        },
+        this
+    );
 
     bindShortcuts();
 }
@@ -455,7 +544,7 @@ ShortcutsPortal::~ShortcutsPortal()
         GLOBAL_SHORTCUTS_INTERFACE,
         u"Deactivated"_s,
         this,
-        SLOT(onActivatedSignal(
+        SLOT(onDeactivatedSignal(
             QDBusObjectPath, QString, qulonglong, QVariantMap
         ))
     );
